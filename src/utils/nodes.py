@@ -31,7 +31,8 @@ def get_job_info(state: State) -> State:
     
     return {
         "messages": [response],
-        "parsed_requirements": response.content
+        "parsed_requirements": response.content,
+        "is_latex_correct": False,
         }
     
     
@@ -115,18 +116,27 @@ def refine_latex_template(state: State) -> State:
     skills_tex = generate_skills_tex(tailored_content)
 
     prompt_template = ''' 
-    You will be provided with two LaTeX code segments, `projects_tex` and `skills_tex`. These segments contain common syntax errors, such as unescaped special characters.
+    **Role:** You are an expert LaTeX debugger. Your goal is to methodically analyze and fix faulty LaTeX code based on a compiler error log.
 
-    Your task is to correct these segments to make them valid and compilable LaTeX code. Primarily, focus on escaping special characters (e.g., convert `&` to `\&`, `%` to `\%`, `_` to `\_`).
+    **Context:** I have two LaTeX code snippets, `projects_tex` and `skills_tex`, that failed to compile. I am providing you with the snippets and the exact `compilation_error` message that was produced.
 
-    Return a single, valid JSON object. The JSON object must contain two keys: "projects_tex" and "skills_tex". The value for each key should be the corresponding corrected LaTeX string. Do not include any other text or explanations.
+    **Your Instructions:**
+    1.  **Analyze the Error:** Read the `compilation_error` first. This is your most important clue. Identify the type of error (e.g., "Undefined control sequence," "Missing $ inserted," "Illegal parameter number").
+    2.  **Locate the Fault:** Use the error message, including any line numbers or context provided, to locate the exact source of the problem within the `projects_tex` or `skills_tex` strings.
+    3.  **Apply the Correction:** Fix the specific issue identified. While unescaped special characters (`&`, `%`, `_`, etc.) are common, the error might be anything.
+    4.  **Format the Output:** Return a single, valid JSON object containing the corrected strings.
 
-    projects:
-    {projects_tex}
+    **Inputs:**
 
-    skills:
-    {skills_tex}
+    * **`projects_tex`:**
+        {projects_tex}
 
+    * **`skills_tex`:**
+        {skills_tex}
+
+    * **`compilation_error`:**
+        {compilation_error}
+    
     **Example of Expected Output Structure:**
     ```json
     {{
@@ -138,7 +148,8 @@ def refine_latex_template(state: State) -> State:
     refine_chain = prompt | llm
     response = refine_chain.invoke({
         "projects_tex": projects_tex,
-        "skills_tex": skills_tex
+        "skills_tex": skills_tex,
+        "compilation_error": state.get("compilation_error", "No errors")
     })
     response_json = clean_json_response(response.content)
     
@@ -215,18 +226,19 @@ def compile_latex(state: State) -> State:
             pdf_path = os.path.join(resume_latex_dir, "resume.pdf")
             return {
                 **state,
-                "pdf_path": pdf_path,
-                "messages": [AIMessage(content="LaTeX compilation successful")],
+                "pdf_path": os.path.join(resume_latex_dir, "resume.pdf"),
+                "messages": [AIMessage(content="PDF created successfully")],
+                "is_latex_correct": True,
+                "compilation_error": None,
             }
         else:
-            return {
-                **state,
-                "messages": [AIMessage(content="LaTeX compilation failed")],
-            }
+            raise Exception("LaTeX compilation failed")
             
     except Exception as e:
         return {
             **state,
             "messages": [AIMessage(content=f"LaTeX compilation error: {str(e)}")],
+            "is_latex_correct": False,
+            "compilation_error": str(e)
         }
 
