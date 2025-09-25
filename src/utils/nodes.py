@@ -1,5 +1,6 @@
 from langchain_google_genai import ChatGoogleGenerativeAI
 from langchain_core.prompts import ChatPromptTemplate
+from langchain_core.messages import AIMessage
 import os
 from dotenv import load_dotenv
 from .state import State
@@ -24,7 +25,7 @@ def get_job_info(state: State) -> State:
     
     response = llm.invoke([
         ("system", system_prompt),
-        ("user", state["messages"])
+        ("user", state["messages"][-1].content)
     ])
     
     
@@ -97,9 +98,57 @@ def get_relevent_content(state: State)-> State:
     
     return {
         **state,
+        "messages": [response],
         "tailored_content": json_dict,
     }
 
+def refine_latex_template(state: State) -> State:
+    tailored_content = state["tailored_content"]
+        
+    if not tailored_content:
+        raise ValueError("No tailored content found in state")
+
+    # Generate projects.tex content
+    projects_tex = generate_projects_tex(tailored_content)
+
+    # Generate skills.tex content  
+    skills_tex = generate_skills_tex(tailored_content)
+
+    prompt_template = ''' 
+    You will be provided with two LaTeX code segments, `projects_tex` and `skills_tex`. These segments contain common syntax errors, such as unescaped special characters.
+
+    Your task is to correct these segments to make them valid and compilable LaTeX code. Primarily, focus on escaping special characters (e.g., convert `&` to `\&`, `%` to `\%`, `_` to `\_`).
+
+    Return a single, valid JSON object. The JSON object must contain two keys: "projects_tex" and "skills_tex". The value for each key should be the corresponding corrected LaTeX string. Do not include any other text or explanations.
+
+    projects:
+    {projects_tex}
+
+    skills:
+    {skills_tex}
+
+    **Example of Expected Output Structure:**
+    ```json
+    {{
+    "projects_tex": "Your corrected LaTeX code for the projects section goes here...",
+    "skills_tex": "Your corrected LaTeX code for the skills section goes here..."
+    }}
+    '''
+    prompt = ChatPromptTemplate.from_template(prompt_template)
+    refine_chain = prompt | llm
+    response = refine_chain.invoke({
+        "projects_tex": projects_tex,
+        "skills_tex": skills_tex
+    })
+    response_json = clean_json_response(response.content)
+    
+    return {
+        **state,
+        "messages": [response],
+        "new_latex_content": response_json
+    }
+    
+    
 
 def populate_latex_template(state: State) -> State:
     """
@@ -114,18 +163,8 @@ def populate_latex_template(state: State) -> State:
     Returns:
         Updated state with new_latex_content containing the populated LaTeX files
     """
-    
-    tailored_content = state["tailored_content"]
-    
-    if not tailored_content:
-        raise ValueError("No tailored content found in state")
-    
-    # Generate projects.tex content
-    projects_tex = generate_projects_tex(tailored_content)
-    
-    # Generate skills.tex content  
-    skills_tex = generate_skills_tex(tailored_content)
-    
+    projects_tex= state.get("new_latex_content", {}).get("projects_tex", "")
+    skills_tex = state.get("new_latex_content", {}).get("skills_tex", "")
     # Write the generated content to the actual LaTeX files
     # Get the path to the resume_latex folder
     current_dir = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))  # Go up two levels from utils
@@ -144,10 +183,7 @@ def populate_latex_template(state: State) -> State:
     
     return {
         **state,
-        "new_latex_content": {
-            "projects.tex": projects_tex,
-            "skills.tex": skills_tex
-        }
+        "messages": [AIMessage(content="LaTeX template populated with new content")],
     }
 
 def compile_latex(state: State) -> State:
@@ -166,31 +202,31 @@ def compile_latex(state: State) -> State:
     # Get the path to the resume_latex folder
     current_dir = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))  # Go up two levels from utils
     resume_latex_dir = os.path.join(current_dir, "resume_latex")
-    
+    root_dir = os.path.dirname(current_dir)
     try:
         # Compile the LaTeX to PDF
         compilation_successful = compile_latex_to_pdf(
             latex_dir_path=resume_latex_dir,
-            main_tex_file="resume.tex"
+            main_tex_file="resume.tex",
+            output_dir= root_dir
         )
         
         if compilation_successful:
             pdf_path = os.path.join(resume_latex_dir, "resume.pdf")
             return {
                 **state,
-                "compilation_successful": True,
                 "pdf_path": pdf_path,
-                "status": "Resume successfully compiled to PDF"
+                "messages": [AIMessage(content="LaTeX compilation successful")],
             }
         else:
             return {
                 **state,
-                "compilation_successful": False,
-                "status": "Failed to compile LaTeX to PDF"
+                "messages": [AIMessage(content="LaTeX compilation failed")],
             }
             
     except Exception as e:
         return {
             **state,
+            "messages": [AIMessage(content=f"LaTeX compilation error: {str(e)}")],
         }
 
