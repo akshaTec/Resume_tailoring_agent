@@ -8,6 +8,8 @@ wheels/
 *.ipynb
 *.pdf
 
+src/resume_latex/src/projects.tex
+src/resume_latex/src/skills.tex
 # Virtual environments
 .venv
 .env
